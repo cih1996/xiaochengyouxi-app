@@ -28,16 +28,16 @@ async function save(newRound = false) {
     notice.value = newRound ? `已开启第 ${data.value.config.round} 期` : "配置已保存，App 约 45 秒内生效";
   } catch (e) { fail(e); } finally { saving.value = false; }
 }
-const totalWeight = computed(() => (cfg.value?.slots || []).reduce((a, s) => a + (Number(s.weight) || 0), 0));
-const pct = (w) => (totalWeight.value ? ((Number(w) || 0) / totalWeight.value * 100).toFixed(1) : "0.0") + "%";
-const expected = computed(() => {
-  const t = totalWeight.value; if (!t) return 0;
-  return Math.round(cfg.value.slots.reduce((a, s) => a + s.coins * (Number(s.weight) || 0), 0) / t);
-});
-function addSlot() { if (cfg.value.slots.length < 12) cfg.value.slots.push({ label: "100金币", coins: 100, weight: 10 }); }
-function removeSlot(i) { if (cfg.value.slots.length > 6) cfg.value.slots.splice(i, 1); }
-function addCap() { const c = cfg.value.caps, last = c[c.length - 1]; c.splice(c.length - 1, 0, { max_score: Math.max(0, last.max_score - 10), max_coins: last.max_coins }); }
-function removeCap(i) { const c = cfg.value.caps; if (c.length > 1) c.splice(i, 1); c[c.length - 1].max_score = 100; }
+const total = (t) => t.weights.reduce((a, w) => a + (Number(w) || 0), 0);
+const pct = (t, i) => { const sum = total(t); return sum ? ((Number(t.weights[i]) || 0) / sum * 100).toFixed(1) + "%" : "—"; };
+// Average coins per spin for one risk tier.
+const expected = (t) => { const sum = total(t); return sum ? Math.round(cfg.value.slots.reduce((a, s, i) => a + s.coins * (Number(t.weights[i]) || 0), 0) / sum) : 0; };
+const range = (t) => { const c = cfg.value.slots.filter((_, i) => Number(t.weights[i]) > 0).map((s) => s.coins); return c.length ? `${fmt(Math.min(...c))} – ${fmt(Math.max(...c))}` : "—"; };
+function addSlot() { if (cfg.value.slots.length >= 12) return; cfg.value.slots.push({ label: "100金币", coins: 100 }); cfg.value.tiers.forEach((t) => t.weights.push(0)); }
+function removeSlot(i) { if (cfg.value.slots.length <= 6) return; cfg.value.slots.splice(i, 1); cfg.value.tiers.forEach((t) => t.weights.splice(i, 1)); }
+function addTier() { const c = cfg.value.tiers, last = c[c.length - 1]; c.splice(c.length - 1, 0, { max_score: Math.max(0, last.max_score - 10), weights: [...last.weights] }); }
+function removeTier(i) { const c = cfg.value.tiers; if (c.length > 1) c.splice(i, 1); c[c.length - 1].max_score = 100; }
+const hue = (t) => `hsl(${120 - t.max_score * 1.2},70%,45%)`;
 const lower = (list, i) => (i === 0 ? 0 : list[i - 1].max_score + 1);
 const fmt = (n) => Number(n || 0).toLocaleString("zh-CN");
 const yuan = (n) => (Number(n || 0) / 1000).toFixed(2);
@@ -62,7 +62,7 @@ refresh();
         <header class="wa-head">
           <div>
             <h2>转盘设置</h2>
-            <p>大厅右上角显示“幸运转盘”悬浮入口，点开为网页活动 /activity/wheel.html。转到哪一格由服务端决定：先按用户设备风险分得到可中金币上限，再在不超过上限的奖项里按权重抽取。看视频抽奖需广告平台回调验证通过才到账，不占大厅每日红包次数。</p>
+            <p>大厅右上角显示“幸运转盘”悬浮入口，点开为网页活动 /activity/wheel.html。转到哪一格由服务端决定：先看用户设备风险分落在哪一档，再按该档给每个奖项设的权重抽取，权重 0 的奖项这一档永远转不到。看视频抽奖需广告平台回调验证通过才到账，不占大厅每日红包次数。</p>
           </div>
           <span class="wa-state" :class="{ on: cfg.enabled }">{{ cfg.enabled ? "进行中" : "未开启" }}</span>
         </header>
@@ -76,35 +76,46 @@ refresh();
           <label>每邀请 1 人得次数（本期内）<input v-model.number="cfg.invite_per_invitee" type="number" min="0" max="10" required /></label>
         </div>
         <div class="wa-block">
-          <div class="wa-block-head"><h3>奖项（转盘上的格子，按顺时针）</h3><p>理论平均每次 {{ fmt(expected) }} 金币（未计风险封顶，实际更低）</p></div>
-          <table>
-            <thead><tr><th>#</th><th>名称</th><th>金币</th><th>权重</th><th>概率</th><th></th></tr></thead>
-            <tbody>
-              <tr v-for="(s, i) in cfg.slots" :key="i">
-                <td class="wa-muted">{{ i + 1 }}</td>
-                <td><input v-model="s.label" maxlength="8" /></td>
-                <td><input v-model.number="s.coins" type="number" min="1" max="100000" /></td>
-                <td><input v-model.number="s.weight" type="number" min="0" max="10000" /></td>
-                <td class="wa-muted">{{ pct(s.weight) }}</td>
-                <td><button v-if="cfg.slots.length > 6" type="button" class="linkish" @click="removeSlot(i)">删除</button></td>
-              </tr>
-            </tbody>
-          </table>
-          <button v-if="cfg.slots.length < 12" type="button" class="linkish" @click="addSlot">+ 增加奖项</button>
-        </div>
-        <div class="wa-block">
-          <div class="wa-block-head"><h3>风险分封顶</h3><p>用户只会转到不超过该档金币上限的奖项；全黑设备落在最后一档。</p></div>
-          <table>
-            <thead><tr><th>设备风险分</th><th>可中金币上限</th><th></th></tr></thead>
-            <tbody>
-              <tr v-for="(t, i) in cfg.caps" :key="i">
-                <td class="score"><span>{{ lower(cfg.caps, i) }} –</span><input v-if="i < cfg.caps.length - 1" v-model.number="t.max_score" type="number" min="0" max="99" /><b v-else>100</b></td>
-                <td><input v-model.number="t.max_coins" type="number" min="1" max="100000" /></td>
-                <td><button v-if="cfg.caps.length > 1" type="button" class="linkish" @click="removeCap(i)">删除</button></td>
-              </tr>
-            </tbody>
-          </table>
-          <button v-if="cfg.caps.length < 10" type="button" class="linkish" @click="addCap">+ 增加一档</button>
+          <div class="wa-block-head"><h3>奖项与各风险档概率</h3><p>格子按转盘顺时针排列；每一列是一个风险档，填该档每个奖项的权重（相对大小即可，自动换算成概率）。</p></div>
+          <div class="wa-scroll">
+            <table class="wa-matrix">
+              <thead>
+                <tr>
+                  <th>#</th><th>名称</th><th>金币</th>
+                  <th v-for="(t, j) in cfg.tiers" :key="j" class="tier">
+                    <div class="tier-head"><i class="dot" :style="{ background: hue(t) }"></i>风险分 {{ lower(cfg.tiers, j) }} –
+                      <input v-if="j < cfg.tiers.length - 1" v-model.number="t.max_score" type="number" min="0" max="99" aria-label="分数上限" /><b v-else>100</b>
+                      <button v-if="cfg.tiers.length > 1" type="button" class="linkish" title="删除这一档" @click="removeTier(j)">×</button>
+                    </div>
+                  </th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(s, i) in cfg.slots" :key="i">
+                  <td class="wa-muted">{{ i + 1 }}</td>
+                  <td><input v-model="s.label" maxlength="8" class="w-label" /></td>
+                  <td><input v-model.number="s.coins" type="number" min="1" max="100000" class="w-coins" /></td>
+                  <td v-for="(t, j) in cfg.tiers" :key="j" class="tier" :class="{ zero: !Number(t.weights[i]) }">
+                    <input v-model.number="t.weights[i]" type="number" min="0" max="10000" class="w-weight" :aria-label="`${s.label} 权重`" /><small>{{ pct(t, i) }}</small>
+                  </td>
+                  <td><button v-if="cfg.slots.length > 6" type="button" class="linkish" @click="removeSlot(i)">删除</button></td>
+                </tr>
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td colspan="3" class="foot-label">该档金币范围<br />平均每次</td>
+                  <td v-for="(t, j) in cfg.tiers" :key="j" class="tier foot">{{ range(t) }}<br /><b>{{ fmt(expected(t)) }}</b> 金币 ≈ ¥{{ yuan(expected(t)) }}</td>
+                  <td></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          <div class="wa-links">
+            <button v-if="cfg.slots.length < 12" type="button" class="linkish" @click="addSlot">+ 增加奖项</button>
+            <button v-if="cfg.tiers.length < 10" type="button" class="linkish" @click="addTier">+ 增加风险档</button>
+          </div>
+          <p class="wa-hint">风险分来自 DeviceTrust（0 最干净，100 最差），账号被限制按 100，没有评分按上面“无评分时按分数”。每人每天约 {{ cfg.free_per_day }} 次免费 + {{ cfg.video_per_day }} 次看视频，低风险档每人每天成本约 ¥{{ yuan(expected(cfg.tiers[0]) * (cfg.free_per_day + cfg.video_per_day)) }}。</p>
         </div>
         <div class="wa-actions">
           <button class="primary" :disabled="saving"><Icon name="check" :size="16" />{{ saving ? "保存中…" : "保存配置" }}</button>
@@ -166,6 +177,23 @@ refresh();
 .wa-block td.score { display: flex; align-items: center; gap: 6px; }
 .wa-block td.score input { width: 70px; }
 .wa-block td.score b { width: 70px; padding-left: 10px; color: #4f3627; }
+.wa-scroll { overflow-x: auto; }
+.wa-matrix th.tier, .wa-matrix td.tier { background: #fffaf4; border-left: 1px solid #f4e9db; }
+.tier-head { display: flex; align-items: center; gap: 4px; white-space: nowrap; color: #6f4b33; }
+.tier-head input { width: 52px !important; padding: 4px 6px !important; }
+.tier-head b { padding: 0 4px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.wa-matrix td.tier { white-space: nowrap; }
+.wa-matrix td.tier small { color: #a8907f; font-size: 12px; margin-left: 6px; display: inline-block; min-width: 42px; }
+.wa-matrix td.tier.zero input { color: #c8b6a5; }
+.wa-block input.w-label { width: 100px; }
+.wa-block input.w-coins { width: 90px; }
+.wa-block input.w-weight { width: 70px; }
+.wa-matrix tfoot td { border-top: 2px solid #f2e8d9; font-size: 12.5px; color: #8a6f61; line-height: 1.7; }
+.wa-matrix tfoot b { color: #e2321f; font-size: 14px; }
+.foot-label { text-align: right; color: #a8907f; }
+.wa-links { display: flex; gap: 14px; margin-top: 6px; }
+.wa-hint { font-size: 13px; color: #8a6f61; background: #fbf6f1; border-radius: 10px; padding: 10px 12px; line-height: 1.7; margin: 12px 0 0; }
 .wa-actions { margin-top: 16px; display: flex; gap: 10px; }
 .wa-actions .primary, .wa-actions .outline { width: auto; padding: 10px 22px; margin: 0; display: inline-flex; gap: 6px; align-items: center; }
 .wa-recent small { display: block; color: #a8907f; font-size: 12px; }

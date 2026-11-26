@@ -51,8 +51,20 @@ async function save(newRound = false) {
 function addTier(key) {
   const list = cfg.value[key];
   const last = list[list.length - 1];
-  list.splice(list.length - 1, 0, { max_score: Math.max(0, last.max_score - 10), min_coins: last.min_coins, max_coins: last.max_coins });
+  list.splice(list.length - 1, 0, { max_score: Math.max(0, last.max_score - 10), bands: last.bands.map((b) => ({ ...b })) });
 }
+function addBand(t) {
+  if (t.bands.length >= 8) return;
+  const b = t.bands[t.bands.length - 1];
+  t.bands.push({ min_coins: b.max_coins, max_coins: b.max_coins * 2, weight: 1 });
+}
+function removeBand(t, i) {
+  if (t.bands.length > 1) t.bands.splice(i, 1);
+}
+const bandTotal = (t) => t.bands.reduce((a, b) => a + (Number(b.weight) || 0), 0);
+const bandPct = (t, b) => { const sum = bandTotal(t); return sum ? ((Number(b.weight) || 0) / sum * 100).toFixed(1) + "%" : "—"; };
+// Average coins of one tier: each band pays its midpoint on average.
+const average = (t) => { const sum = bandTotal(t); return sum ? Math.round(t.bands.reduce((a, b) => a + (b.min_coins + b.max_coins) / 2 * (Number(b.weight) || 0), 0) / sum) : 0; };
 function removeTier(key, i) {
   const list = cfg.value[key];
   if (list.length > 1) list.splice(i, 1);
@@ -111,25 +123,33 @@ refresh();
         <div v-for="g in GROUPS" :key="g.key" class="nb-tiers">
           <div class="nb-tiers-head"><h3>{{ g.title }}</h3><p>{{ g.hint }}</p></div>
           <table>
-            <thead><tr><th>设备风险分</th><th>最少金币</th><th>最多金币</th><th>约合</th><th></th></tr></thead>
+            <thead><tr><th>设备风险分</th><th>金额区间（金币）与权重</th><th>平均每个</th><th></th></tr></thead>
             <tbody>
-              <tr v-for="(t, i) in cfg[g.key]" :key="i">
-                <td class="score">
+              <tr v-for="(t, i) in cfg[g.key]" :key="i" class="tier-row">
+                <td class="score"><div class="score-in">
                   <span class="range">{{ lower(cfg[g.key], i) }} –</span>
                   <input v-if="i < cfg[g.key].length - 1" v-model.number="t.max_score" type="number" min="0" max="99" />
                   <b v-else>100</b>
                   <i class="dot" :style="{ background: `hsl(${120 - (t.max_score * 1.2)},70%,45%)` }"></i>
+                </div></td>
+                <td class="bands">
+                  <div v-for="(b, k) in t.bands" :key="k" class="band" :class="{ zero: !Number(b.weight) }">
+                    <input v-model.number="b.min_coins" type="number" min="1" max="100000" aria-label="最少金币" /><span>–</span>
+                    <input v-model.number="b.max_coins" type="number" min="1" max="100000" aria-label="最多金币" />
+                    <span class="w">权重</span><input v-model.number="b.weight" type="number" min="0" max="10000" class="weight" aria-label="权重" />
+                    <small>{{ bandPct(t, b) }}</small>
+                    <button v-if="t.bands.length > 1" type="button" class="linkish" title="删除该区间" @click="removeBand(t, k)">×</button>
+                  </div>
+                  <button v-if="t.bands.length < 8" type="button" class="linkish" @click="addBand(t)">+ 区间</button>
                 </td>
-                <td><input v-model.number="t.min_coins" type="number" min="1" max="100000" /></td>
-                <td><input v-model.number="t.max_coins" type="number" min="1" max="100000" /></td>
-                <td class="nb-muted">¥{{ yuan(t.min_coins) }} – ¥{{ yuan(t.max_coins) }}</td>
+                <td class="avg"><b>{{ fmt(average(t)) }}</b><small>≈ ¥{{ yuan(average(t)) }}</small></td>
                 <td><button v-if="cfg[g.key].length > 1" type="button" class="linkish" @click="removeTier(g.key, i)">删除</button></td>
               </tr>
             </tbody>
           </table>
           <button v-if="cfg[g.key].length < 10" type="button" class="linkish" @click="addTier(g.key)">+ 增加一档</button>
         </div>
-        <p class="nb-hint">风险分来自 DeviceTrust（0 最干净，100 最差）；账号被限制时按 100 计。全黑设备落在最后一档（例如 10 金币），干净设备拿高额随机。新人红包对受邀新用户再乘以加成。</p>
+        <p class="nb-hint">风险分来自 DeviceTrust（0 最干净，100 最差）；账号被限制时按 100 计。每档可设多个金额区间：先按权重选中一个区间，再在区间内随机金额；权重 0 的区间不会出现。例如低风险档 500–800 权重 60、800–1500 权重 30、1500–5000 权重 10，大多数人拿 500 多，偶尔开出大额。新人红包对受邀新用户再乘以加成。</p>
         <div class="nb-actions">
           <button class="primary" :disabled="saving"><Icon name="check" :size="16" />{{ saving ? "保存中…" : "保存配置" }}</button>
           <button type="button" class="outline" :disabled="saving" @click="save(true)"><Icon name="spark" :size="15" />开启新一期</button>
@@ -191,10 +211,23 @@ refresh();
 .nb-tiers th, .nb-recent th { text-align: left; font-weight: 600; color: #a8907f; font-size: 12.5px; padding: 6px 8px; }
 .nb-tiers td, .nb-recent td { padding: 5px 8px; border-top: 1px solid #f7efe6; }
 .nb-tiers input { width: 110px; margin: 0; padding: 7px 9px; font-size: 13.5px; border-radius: 9px; }
-.nb-tiers td.score { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.nb-tiers td.score { white-space: nowrap; width: 170px; }
+.score-in { display: flex; align-items: center; gap: 6px; }
 .nb-tiers td.score input { width: 70px; }
 .nb-tiers td.score b { display: inline-block; width: 70px; padding-left: 10px; color: #4f3627; }
 .range { color: #8a6f61; min-width: 38px; }
+.nb-tiers tr.tier-row > td { vertical-align: top; padding-top: 8px; padding-bottom: 8px; }
+.nb-tiers td.score { padding-top: 10px !important; }
+.bands { display: grid; gap: 6px; justify-items: start; }
+.band { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.band input { width: 90px !important; }
+.band input.weight { width: 64px !important; }
+.band .w { color: #a8907f; font-size: 12.5px; margin-left: 6px; }
+.band small { color: #a8907f; font-size: 12px; min-width: 44px; }
+.band.zero input { color: #c8b6a5; }
+.avg { white-space: nowrap; padding-top: 12px !important; }
+.avg b { color: #e2321f; font-size: 15px; }
+.avg small { display: block; color: #a8907f; font-size: 12px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 .nb-hint { font-size: 13px; color: #8a6f61; background: #fbf6f1; border-radius: 10px; padding: 10px 12px; line-height: 1.7; margin: 16px 0 0; }
 .nb-actions { margin-top: 14px; display: flex; gap: 10px; }

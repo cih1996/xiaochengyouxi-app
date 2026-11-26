@@ -4,8 +4,9 @@
 //! * Chances: free spins per day, video spins per day (blind box: the server locks the result,
 //!   the rewarded-video pipeline pays it only after the ad network's verified callback, then the
 //!   page spins to it) and invite spins (per invited friend who did a real first action).
-//! * The landing slot is decided here: weighted among slots whose coins do not exceed the cap of
-//!   the player's DeviceTrust risk tier, so black devices can only ever land on the smallest prize.
+//! * The landing slot is decided here: each DeviceTrust risk tier has its own weight for every
+//!   slot (0 = never lands), so clean devices can be kept on big prizes and black devices on the
+//!   smallest one. Old configs (one weight per slot + coin caps per tier) are converted on load.
 //!   Ledger source `wheel:{chance_id}` is unique.
 use super::*;
 
@@ -13,6 +14,8 @@ use super::*;
 pub(super) struct Slot {
     pub label: String,
     pub coins: i64,
+    /// Legacy shared weight; only read to convert old configs into `tiers`.
+    #[serde(default, skip_serializing)]
     pub weight: i64,
 }
 
@@ -20,6 +23,13 @@ pub(super) struct Slot {
 pub(super) struct CapTier {
     pub max_score: i64,
     pub max_coins: i64,
+}
+
+/// Weights of every slot (same order as `slots`) for scores up to `max_score`.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct WeightTier {
+    pub max_score: i64,
+    pub weights: Vec<i64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -33,14 +43,44 @@ pub(super) struct Config {
     pub video_per_day: i64,
     pub invite_per_invitee: i64,
     pub slots: Vec<Slot>,
+    /// Legacy coin caps; only read to convert old configs into `tiers`.
+    #[serde(default, skip_serializing)]
     pub caps: Vec<CapTier>,
+    #[serde(default)]
+    pub tiers: Vec<WeightTier>,
     pub unscored_score: i64,
     #[serde(default)]
     pub revision: i64,
 }
 
-fn slot(label: &str, coins: i64, weight: i64) -> Slot {
-    Slot { label: label.into(), coins, weight }
+fn slot(label: &str, coins: i64) -> Slot {
+    Slot { label: label.into(), coins, weight: 0 }
+}
+
+fn wt(max_score: i64, weights: [i64; 8]) -> WeightTier {
+    WeightTier { max_score, weights: weights.to_vec() }
+}
+
+/// Converts an old config (shared weights + coin caps) into per-tier weights, keeping its odds.
+fn normalize(c: &mut Config) {
+    if c.tiers.is_empty() {
+        let caps = if c.caps.is_empty() { vec![CapTier { max_score: 100, max_coins: i64::MAX }] } else { c.caps.clone() };
+        let smallest = (0..c.slots.len()).min_by_key(|&i| c.slots[i].coins).unwrap_or(0);
+        c.tiers = caps
+            .iter()
+            .map(|cap| {
+                let mut weights: Vec<i64> = c.slots.iter().map(|s| if s.coins <= cap.max_coins { s.weight.max(0) } else { 0 }).collect();
+                if weights.iter().all(|&w| w == 0) && !weights.is_empty() {
+                    weights[smallest] = 1;
+                }
+                WeightTier { max_score: cap.max_score, weights }
+            })
+            .collect();
+    }
+    c.caps.clear();
+    for s in &mut c.slots {
+        s.weight = 0;
+    }
 }
 
 impl Default for Config {
@@ -55,20 +95,22 @@ impl Default for Config {
             video_per_day: 3,
             invite_per_invitee: 1,
             slots: vec![
-                slot("10金币", 10, 30),
-                slot("5000金币", 5000, 1),
-                slot("50金币", 50, 25),
-                slot("1000金币", 1000, 4),
-                slot("100金币", 100, 18),
-                slot("2000金币", 2000, 2),
-                slot("200金币", 200, 12),
-                slot("500金币", 500, 8),
+                slot("10金币", 10),
+                slot("5000金币", 5000),
+                slot("50金币", 50),
+                slot("1000金币", 1000),
+                slot("200金币", 200),
+                slot("2000金币", 2000),
+                slot("800金币", 800),
+                slot("500金币", 500),
             ],
-            caps: vec![
-                CapTier { max_score: 10, max_coins: 5000 },
-                CapTier { max_score: 30, max_coins: 2000 },
-                CapTier { max_score: 60, max_coins: 200 },
-                CapTier { max_score: 100, max_coins: 10 },
+            caps: Vec::new(),
+            // Slot order:  10  5000  50  1000  200  2000  800  500
+            tiers: vec![
+                wt(10, [0, 5, 0, 15, 0, 10, 25, 45]),
+                wt(30, [0, 0, 0, 5, 50, 0, 15, 30]),
+                wt(60, [0, 0, 50, 0, 40, 0, 0, 10]),
+                wt(100, [100, 0, 0, 0, 0, 0, 0, 0]),
             ],
             unscored_score: 60,
             revision: 0,
@@ -91,17 +133,23 @@ fn validate(c: &Config) -> Result<(), ApiError> {
         if n == 0 || n > 8 {
             return Err(invalid("奖项名称需为 1–8 个字"));
         }
-        if !(1..=100_000).contains(&s.coins) || !(0..=10_000).contains(&s.weight) {
-            return Err(invalid("奖项金币需为 1–100000，权重 0–10000"));
+        if !(1..=100_000).contains(&s.coins) {
+            return Err(invalid("奖项金币需为 1–100000"));
         }
     }
-    if c.slots.iter().all(|s| s.weight == 0) {
-        return Err(invalid("至少一个奖项的权重大于 0"));
+    if c.tiers.is_empty() || c.tiers.len() > 10 {
+        return Err(invalid("风险档位需要 1–10 档"));
     }
     let mut last = -1;
-    for t in &c.caps {
-        if t.max_score <= last || !(0..=100).contains(&t.max_score) || t.max_coins < 1 {
-            return Err(invalid("风险档位的分数上限需在 0–100 之间递增，金币上限至少 1"));
+    for t in &c.tiers {
+        if t.max_score <= last || !(0..=100).contains(&t.max_score) {
+            return Err(invalid("风险档位的分数上限需在 0–100 之间递增"));
+        }
+        if t.weights.len() != c.slots.len() || t.weights.iter().any(|w| !(0..=10_000).contains(w)) {
+            return Err(invalid("每档需为每个奖项设置 0–10000 的权重"));
+        }
+        if t.weights.iter().all(|&w| w == 0) {
+            return Err(invalid("每档至少一个奖项的权重大于 0"));
         }
         last = t.max_score;
     }
@@ -135,11 +183,13 @@ pub(super) fn initialize(db: &Connection) -> Result<(), ApiError> {
 }
 
 fn config(db: &Connection) -> Result<Config, ApiError> {
-    Ok(serde_json::from_str(&db.query_row::<String, _, _>(
+    let mut c: Config = serde_json::from_str(&db.query_row::<String, _, _>(
         "SELECT config_json FROM wheel_config WHERE id=1",
         [],
         |r| r.get(0),
-    )?)?)
+    )?)?;
+    normalize(&mut c);
+    Ok(c)
 }
 
 fn score(db: &Connection, uid: i64, c: &Config) -> Result<i64, ApiError> {
@@ -156,30 +206,39 @@ fn score(db: &Connection, uid: i64, c: &Config) -> Result<i64, ApiError> {
     Ok(s.map(|v| v.clamp(0, 100)).unwrap_or(c.unscored_score))
 }
 
-/// Weighted pick among the slots allowed by the player's risk cap.
+/// Weighted pick with the weights of the player's risk tier.
 fn pick(c: &Config, score: i64) -> usize {
-    let cap = c
-        .caps
-        .iter()
-        .find(|t| score <= t.max_score)
-        .map(|t| t.max_coins)
-        .unwrap_or(0);
-    let allowed: Vec<usize> = (0..c.slots.len())
-        .filter(|&i| c.slots[i].coins <= cap && c.slots[i].weight > 0)
-        .collect();
-    if allowed.is_empty() {
-        // Nothing fits the cap: the smallest prize.
+    let weight = |i: usize| -> i64 {
+        c.tiers
+            .iter()
+            .find(|t| score <= t.max_score)
+            .or(c.tiers.last())
+            .and_then(|t| t.weights.get(i).copied())
+            .unwrap_or(0)
+            .max(0)
+    };
+    let total: i64 = (0..c.slots.len()).map(weight).sum();
+    if total <= 0 {
+        // Misconfigured tier: the smallest prize.
         return (0..c.slots.len()).min_by_key(|&i| c.slots[i].coins).unwrap_or(0);
     }
-    let total: i64 = allowed.iter().map(|&i| c.slots[i].weight).sum();
     let mut roll = (Uuid::new_v4().as_u128() % total as u128) as i64;
-    for &i in &allowed {
-        roll -= c.slots[i].weight;
+    for i in 0..c.slots.len() {
+        roll -= weight(i);
         if roll < 0 {
             return i;
         }
     }
-    allowed[0]
+    0
+}
+
+/// Biggest prize any tier can actually land on (shown as "最高 xxx").
+fn max_prize(c: &Config) -> i64 {
+    (0..c.slots.len())
+        .filter(|&i| c.tiers.iter().any(|t| t.weights.get(i).copied().unwrap_or(0) > 0))
+        .map(|i| c.slots[i].coins)
+        .max()
+        .unwrap_or(0)
 }
 
 fn beijing_day() -> String {
@@ -265,7 +324,7 @@ fn state_json(state: &AppState, db: &Connection, uid: i64, c: &Config) -> Result
         "title": c.title,
         "entry_label": c.entry_label,
         "slots": c.slots.iter().map(|s| json!({"label":s.label,"coins":s.coins})).collect::<Vec<_>>(),
-        "max_coins": c.slots.iter().map(|s| s.coins).max().unwrap_or(0),
+        "max_coins": max_prize(c),
         "free_left": free,
         "video_left": video,
         "invite_left": invite,
@@ -552,6 +611,7 @@ async fn admin_put(
         body["round_started_at"] = json!(old.round_started_at);
         body["revision"] = json!(old.revision);
         let mut next: Config = serde_json::from_value(body).map_err(|e| invalid(&format!("配置格式错误：{e}")))?;
+        normalize(&mut next);
         validate(&next)?;
         if input.new_round {
             next.round = old.round + 1;
@@ -657,14 +717,34 @@ mod tests {
     }
 
     #[test]
-    fn risk_cap_limits_the_landing_slot() {
+    fn each_risk_tier_lands_only_on_its_weighted_slots() {
         let c = Config::default();
         for _ in 0..300 {
             assert_eq!(c.slots[pick(&c, 100)].coins, 10);
-            assert!(c.slots[pick(&c, 50)].coins <= 200);
-            assert!(c.slots[pick(&c, 0)].coins <= 5000);
+            assert!((50..=500).contains(&c.slots[pick(&c, 50)].coins));
+            assert!((500..=5000).contains(&c.slots[pick(&c, 0)].coins));
         }
         assert!(validate(&c).is_ok());
+        let mut bad = c.clone();
+        bad.tiers[0].weights.pop();
+        assert!(validate(&bad).is_err());
+    }
+
+    /// A config saved before per-tier weights keeps its odds: shared weights cut by each cap.
+    #[test]
+    fn old_cap_configs_convert_to_tier_weights() {
+        let old = r#"{"enabled":true,"title":"幸运转盘","entry_label":"幸运转盘","round":1,"round_started_at":0,"free_per_day":1,"video_per_day":3,"invite_per_invitee":1,
+            "slots":[{"label":"10","coins":10,"weight":10},{"label":"5000","coins":5000,"weight":1},{"label":"50","coins":50,"weight":10},{"label":"1000","coins":1000,"weight":4},
+                     {"label":"300","coins":300,"weight":18},{"label":"2000","coins":2000,"weight":2}],
+            "caps":[{"max_score":10,"max_coins":5000},{"max_score":60,"max_coins":200},{"max_score":100,"max_coins":5}],"unscored_score":60,"revision":3}"#;
+        let mut c: Config = serde_json::from_str(old).unwrap();
+        normalize(&mut c);
+        assert_eq!(c.tiers[0].weights, vec![10, 1, 10, 4, 18, 2]);
+        assert_eq!(c.tiers[1].weights, vec![10, 0, 10, 0, 0, 0]);
+        assert_eq!(c.tiers[2].weights, vec![1, 0, 0, 0, 0, 0]);
+        assert!(validate(&c).is_ok());
+        let saved = serde_json::to_value(&c).unwrap();
+        assert!(saved.get("caps").is_none() && saved["slots"][0].get("weight").is_none());
     }
 
     #[test]

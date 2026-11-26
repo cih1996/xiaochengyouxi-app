@@ -16,8 +16,22 @@ use super::*;
 pub(super) struct Tier {
     /// Applies to scores up to and including this value (0 = cleanest, 100 = worst).
     pub max_score: i64,
+    /// Overall range of the tier, derived from `bands` (kept for display and old configs).
+    #[serde(default)]
+    pub min_coins: i64,
+    #[serde(default)]
+    pub max_coins: i64,
+    /// Weighted amount ranges: one band is picked by weight, then an amount uniformly inside it.
+    /// Old configs without bands become one band covering min_coins–max_coins.
+    #[serde(default)]
+    pub bands: Vec<Band>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Band {
     pub min_coins: i64,
     pub max_coins: i64,
+    pub weight: i64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -58,10 +72,23 @@ fn default_video_tiers() -> Vec<Tier> {
 }
 
 fn tier(max_score: i64, min_coins: i64, max_coins: i64) -> Tier {
-    Tier {
-        max_score,
-        min_coins,
-        max_coins,
+    Tier { max_score, min_coins, max_coins, bands: vec![Band { min_coins, max_coins, weight: 1 }] }
+}
+
+/// Old single-range tiers get one band; min/max always mirror the bands.
+fn normalize_tiers(tiers: &mut [Tier]) {
+    for t in tiers {
+        if t.bands.is_empty() {
+            t.bands = vec![Band { min_coins: t.min_coins, max_coins: t.max_coins, weight: 1 }];
+        }
+        t.min_coins = t.bands.iter().map(|b| b.min_coins).min().unwrap_or(0);
+        t.max_coins = t.bands.iter().map(|b| b.max_coins).max().unwrap_or(0);
+    }
+}
+
+fn normalize(c: &mut Config) {
+    for list in [&mut c.welcome_tiers, &mut c.inviter_new_tiers, &mut c.inviter_old_tiers, &mut c.video_tiers] {
+        normalize_tiers(list);
     }
 }
 
@@ -112,8 +139,19 @@ fn validate_tiers(name: &str, tiers: &[Tier]) -> Result<(), ApiError> {
         if t.max_score <= last || !(0..=100).contains(&t.max_score) {
             return Err(invalid(&format!("{name}的分数上限需在 0–100 之间递增")));
         }
-        if t.min_coins < 1 || t.max_coins < t.min_coins || t.max_coins > 100_000 {
-            return Err(invalid(&format!("{name}的金币范围需为 1–100000，且最小不大于最大")));
+        if t.bands.is_empty() || t.bands.len() > 8 {
+            return Err(invalid(&format!("{name}每档需要 1–8 个金额区间")));
+        }
+        for b in &t.bands {
+            if b.min_coins < 1 || b.max_coins < b.min_coins || b.max_coins > 100_000 {
+                return Err(invalid(&format!("{name}的金币范围需为 1–100000，且最小不大于最大")));
+            }
+            if !(0..=10_000).contains(&b.weight) {
+                return Err(invalid(&format!("{name}的权重需在 0–10000 之间")));
+            }
+        }
+        if t.bands.iter().all(|b| b.weight == 0) {
+            return Err(invalid(&format!("{name}每档至少一个区间的权重大于 0")));
         }
         last = t.max_score;
     }
@@ -178,11 +216,13 @@ pub(super) fn initialize(db: &Connection) -> Result<(), ApiError> {
 }
 
 fn config(db: &Connection) -> Result<Config, ApiError> {
-    Ok(serde_json::from_str(&db.query_row::<String, _, _>(
+    let mut c: Config = serde_json::from_str(&db.query_row::<String, _, _>(
         "SELECT config_json FROM newbie_config WHERE id=1",
         [],
         |r| r.get(0),
-    )?)?)
+    )?)?;
+    normalize(&mut c);
+    Ok(c)
 }
 
 /// Latest DeviceTrust score for a user; restricted accounts count as the worst score.
@@ -208,13 +248,24 @@ fn amount(tiers: &[Tier], score: i64) -> i64 {
         .iter()
         .find(|t| score <= t.max_score)
         .unwrap_or_else(|| tiers.last().unwrap());
-    let span = (t.max_coins - t.min_coins + 1).max(1) as u128;
-    t.min_coins + (Uuid::new_v4().as_u128() % span) as i64
+    let total: i64 = t.bands.iter().map(|b| b.weight.max(0)).sum();
+    let band = if total <= 0 {
+        t.bands.first()
+    } else {
+        let mut roll = (Uuid::new_v4().as_u128() % total as u128) as i64;
+        t.bands.iter().find(|b| {
+            roll -= b.weight.max(0);
+            roll < 0
+        })
+    };
+    let Some(b) = band else { return t.min_coins.max(1) };
+    let span = (b.max_coins - b.min_coins + 1).max(1) as u128;
+    b.min_coins + (Uuid::new_v4().as_u128() % span) as i64
 }
 
-/// Highest amount a tier list can pay (shown as "最高 xxx 金币").
+/// Highest amount a tier list can pay (shown as "最高 xxx 金币"); bands with weight 0 never pay.
 fn top(tiers: &[Tier]) -> i64 {
-    tiers.iter().map(|t| t.max_coins).max().unwrap_or(0)
+    tiers.iter().flat_map(|t| t.bands.iter()).filter(|b| b.weight > 0).map(|b| b.max_coins).max().unwrap_or(0)
 }
 
 fn member(db: &Connection, round: i64, uid: i64) -> Result<Option<(Option<i64>, String)>, ApiError> {
@@ -654,6 +705,7 @@ async fn admin_put(
     body["round_started_at"] = json!(old.round_started_at);
     body["revision"] = json!(old.revision);
     let mut next: Config = serde_json::from_value(body).map_err(|e| invalid(&format!("配置格式错误：{e}")))?;
+    normalize(&mut next);
     validate(&next)?;
     if input.new_round {
         next.round = old.round + 1;
@@ -909,5 +961,31 @@ mod tests {
         let mut bad = c.clone();
         bad.welcome_tiers = vec![tier(50, 10, 20)];
         assert!(validate(&bad).is_err());
+    }
+
+    /// Weighted bands: a band with weight 0 never pays; old single-range tiers still load.
+    #[test]
+    fn weighted_bands_pick_by_weight() {
+        let mut t = vec![Tier { max_score: 100, min_coins: 0, max_coins: 0, bands: vec![
+            Band { min_coins: 500, max_coins: 800, weight: 9 },
+            Band { min_coins: 4000, max_coins: 5000, weight: 1 },
+            Band { min_coins: 90_000, max_coins: 90_000, weight: 0 },
+        ] }];
+        normalize_tiers(&mut t);
+        assert_eq!((t[0].min_coins, t[0].max_coins), (500, 90_000));
+        assert_eq!(top(&t), 5000);
+        let (mut low, mut high) = (0, 0);
+        for _ in 0..2000 {
+            match amount(&t, 0) {
+                500..=800 => low += 1,
+                4000..=5000 => high += 1,
+                v => panic!("out of bands: {v}"),
+            }
+        }
+        assert!(low > high * 4 && high > 50, "low={low} high={high}");
+        let mut old: Vec<Tier> = serde_json::from_str(r#"[{"max_score":100,"min_coins":10,"max_coins":20}]"#).unwrap();
+        normalize_tiers(&mut old);
+        assert_eq!(old[0].bands.len(), 1);
+        assert!((10..=20).contains(&amount(&old, 3)));
     }
 }
