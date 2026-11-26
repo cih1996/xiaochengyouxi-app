@@ -1,7 +1,7 @@
 {
-  "version": "0.3.25",
-  "version_code": 28,
-  "apk_sha256": "ae289a9d4a22c344bb1034a3156ab8c9a202075a604ed47e16b9514f60805d0b",
-  "apk_size_bytes": 27460807,
+  "version": "0.3.27",
+  "version_code": 30,
+  "apk_sha256": "f60accfa49edf31ba6ff1096508f2685541c9c0c8289c674a2064e70e53e0a4d",
+  "apk_size_bytes": 27510032,
   "public_checks_passed": true
 }

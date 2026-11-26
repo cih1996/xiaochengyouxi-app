@@ -52,6 +52,7 @@ mod trace_lookup;
 mod user_admin;
 mod user_stats;
 mod withdraw_rules;
+mod wechat_login;
 use std::net::SocketAddr;
 use user_admin::{RequestContext, client_ip};
 const COINS_PER_YUAN: i64 = 1000;
@@ -189,7 +190,7 @@ async fn public_config(State(state): State<AppState>) -> ApiResult<Value> {
     result["device_trust_enabled"] = json!(config.device_trust.is_some());
     result["ads"] = ad_mediation::public_networks(&open(&state)?)?;
     result["sms_mode"] = json!(if sms_channel::active(&open(&state)?)? { "tencent" } else { "mock" });
-    result["auth"] = json!({"register_mode":register_mode(&open(&state)?)?,"login_default":"password","login_methods":["password","sms"]});
+    result["auth"] = json!({"register_mode":register_mode(&open(&state)?)?,"login_default":"password","login_methods":["password","sms"],"wechat_login":wechat_login::enabled()});
     if let Some(url) = &config.app_download_url {
         result["app_download_url"] = json!(url);
     }
@@ -216,6 +217,7 @@ struct User {
     inviter_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     username: Option<String>,
+    wechat_bound: bool,
 }
 
 fn user(db: &Connection, id: i64) -> Result<User, ApiError> {
@@ -227,7 +229,7 @@ fn user(db: &Connection, id: i64) -> Result<User, ApiError> {
                 Ok(User {
                     id: r.get(0)?,
                     // Username accounts have no phone; hide the internal placeholder.
-                    phone: r.get::<_, String>(1).map(|p| if p.starts_with("u:") { String::new() } else { p })?,
+                    phone: r.get::<_, String>(1).map(|p| if hidden_phone(&p) { String::new() } else { p })?,
                     nickname: r.get(2)?,
                     coins: r.get(3)?,
                     total_earned: 0,
@@ -239,6 +241,7 @@ fn user(db: &Connection, id: i64) -> Result<User, ApiError> {
                     invitation_required:r.get::<_,Option<i64>>(5)?.is_none(),
                     inviter_code:r.get(6)?,
                     username:r.get(7)?,
+                    wechat_bound:false,
                 })
             },
         )
@@ -247,6 +250,7 @@ fn user(db: &Connection, id: i64) -> Result<User, ApiError> {
     result.total_earned = db.query_row("SELECT COALESCE(SUM(coins),0) FROM ledger WHERE user_id=?1 AND coins>0 AND source NOT LIKE 'withdraw-refund:%'", [id], |r| r.get(0))?;
     result.today_earned = db.query_row("SELECT COALESCE(SUM(coins),0) FROM ledger WHERE user_id=?1 AND coins>0 AND source NOT LIKE 'withdraw-refund:%' AND created_at>=?2", params![id,today_start()], |r| r.get(0))?;
     result.cash_yuan = result.coins as f64 / COINS_PER_YUAN as f64;
+    result.wechat_bound = wechat_login::bound(db, id)?;
     result.withdraw_min_yuan = withdraw_rules::minimum(db)?;
     result.checked_in_today = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM ledger WHERE user_id=?1 AND source=?2)",
@@ -315,6 +319,36 @@ pub(crate) fn trusted_override(db: &Connection, uid: i64) -> Result<Option<Strin
     Ok(manual
         .filter(|(by, _)| !["DeviceTrust", "BehaviorAudit"].contains(&by.as_str()))
         .map(|(by, reason)| format!("后台人工放行（{by}）：{reason}")))
+}
+/// Signs up a verified phone (SMS login, WeChat). The random password can be set later via
+/// 找回密码. Runs inside the caller's transaction; a concurrent sign-up of the same phone fails.
+pub(crate) fn create_phone_user(tx: &Connection, context: &RequestContext, phone: &str, via: &str) -> Result<i64, ApiError> {
+    let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE phone=?1)", [phone], |r| r.get(0))?;
+    if exists {
+        return Err(conflict("请重试登录"));
+    }
+    let nickname = if phone.len() == 11 { format!("小橙{}", &phone[7..]) } else { format!("小橙{}", &Uuid::new_v4().simple().to_string()[..4]) };
+    insert_user(tx, context, phone, &nickname, via)
+}
+/// Inserts an account with a random password. `phone` may be a hidden placeholder ("wx:…").
+pub(crate) fn insert_user(tx: &Connection, context: &RequestContext, phone: &str, nickname: &str, via: &str) -> Result<i64, ApiError> {
+    use rand_core::RngCore;
+    let mut seed = [0u8; 24];
+    OsRng.fill_bytes(&mut seed);
+    let hash = password_hash(&seed.iter().map(|b| format!("{b:02x}")).collect::<String>())?;
+    tx.execute(
+        "INSERT INTO users(phone,password_hash,nickname,coins,created_at,invite_code) VALUES(?1,?2,?3,0,?4,?5)",
+        params![phone, hash, nickname, now(), invitations::new_code(tx)?],
+    )?;
+    let id = tx.last_insert_rowid();
+    let shown = (!hidden_phone(phone)).then_some(phone);
+    user_admin::behavior(tx, context, Some(id), shown, "register", "success", &id.to_string(), None, json!({"via":via}))?;
+    Ok(id)
+}
+/// Accounts without a real phone keep a placeholder in `users.phone` ("u:<username>" for
+/// username accounts, "wx:<random>" for WeChat-only accounts). It is never shown to the user.
+pub(crate) fn hidden_phone(phone: &str) -> bool {
+    phone.starts_with("u:") || phone.starts_with("wx:")
 }
 fn validate_phone(phone: &str) -> Result<(), ApiError> {
     if phone.len() != 11 || !phone.starts_with('1') || !phone.bytes().all(|c| c.is_ascii_digit()) {
@@ -392,7 +426,8 @@ async fn sms(
         "register" => "register",
         "login" => "login",
         "reset" | "reset-password" => "reset",
-        _ => return Err(invalid("验证码用途应为 register 或 reset")),
+        "bind" => "bind",
+        _ => return Err(invalid("验证码用途应为 register、login、reset 或 bind")),
     };
     // Real delivery once the admin turns the Tencent Cloud channel on. Without it, local
     // development keeps a fixed, returned code; production generates a random code that is
@@ -745,35 +780,9 @@ async fn login(
                     ApiError(StatusCode::UNAUTHORIZED, "手机号或验证码错误".into(), None)
                 });
             }
-            use rand_core::RngCore;
-            let mut seed = [0u8; 24];
-            OsRng.fill_bytes(&mut seed);
-            let hash = password_hash(&seed.iter().map(|b| format!("{b:02x}")).collect::<String>())?;
             let tx = db.transaction()?;
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM users WHERE phone=?1)",
-                [&account],
-                |r| r.get(0),
-            )?;
-            if exists {
-                return Err(conflict("请重试登录"));
-            }
-            tx.execute(
-                "INSERT INTO users(phone,password_hash,nickname,coins,created_at,invite_code) VALUES(?1,?2,?3,0,?4,?5)",
-                params![account, hash, format!("小橙{}", &account[7..]), now(), invitations::new_code(&tx)?],
-            )?;
-            let id = tx.last_insert_rowid();
-            user_admin::behavior(
-                &tx,
-                &context,
-                Some(id),
-                Some(&account),
-                "register",
-                "success",
-                &id.to_string(),
-                None,
-                json!({"via":"sms_login"}),
-            )?;
+            let id = create_phone_user(&tx, &context, &account, "sms_login")?;
+            let hash: String = tx.query_row("SELECT password_hash FROM users WHERE id=?1", [id], |r| r.get(0))?;
             tx.commit()?;
             Some((id, hash))
         }
@@ -1157,6 +1166,7 @@ async fn review_account_deletion(
     if next == "approved" {
         tx.execute("DELETE FROM sessions WHERE user_id=?1", [uid])?;
         tx.execute("DELETE FROM sms_codes WHERE phone=?1", [&phone])?;
+        tx.execute("DELETE FROM wechat_links WHERE user_id=?1", [uid])?;
         tx.execute(
             "DELETE FROM invitation_prebindings WHERE phone=?1",
             [&phone],
@@ -2621,6 +2631,7 @@ fn init(state: &AppState) -> Result<(), Box<dyn std::error::Error>> {
     product_admin::initialize(&db)?;
     app_config::initialize(&db).map_err(|e| e.1)?;
     withdraw_rules::initialize(&db).map_err(|e| e.1)?;
+    wechat_login::initialize(&db).map_err(|e| e.1)?;
     risk::init(&db)?;
     rain::initialize(&db).map_err(|e| e.1)?;
     hall_requests::initialize(&db).map_err(|e| e.1)?;
@@ -2730,6 +2741,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .merge(payout::routes())
         .merge(reminders::routes())
         .merge(test_accounts::routes())
+        .merge(wechat_login::routes())
         .merge(device_bootstrap::routes())
         .merge(behavior_audit::public_routes())
         .route("/health", get(|| async { Json(json!({"ok":true})) }))

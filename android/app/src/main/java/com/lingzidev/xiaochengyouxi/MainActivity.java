@@ -79,6 +79,8 @@ public final class MainActivity extends Activity {
   boolean deletionPage;
   boolean deletionConfirmPage;
   String settingsReturn = "me";
+  // One-time ticket from /auth/wechat for an unlinked WeChat identity (optional phone page).
+  String wechatTicket = "";
   String deletionReturn = "hall";
   Runnable authBack;
 
@@ -935,7 +937,9 @@ public final class MainActivity extends Activity {
     handler.removeCallbacksAndMessages(SMS_COUNTDOWN);
     stage.removeAllViews();
     // "login" = account (phone or username) + password, the default; "login_code" = phone + SMS code.
-    boolean codeLogin = mode.equals("login_code");
+    // "wechat_phone" = optional phone after a first WeChat login; "bind_phone" = settings binding.
+    boolean wechatPhone = mode.equals("wechat_phone"), bindPhone = mode.equals("bind_phone");
+    boolean codeLogin = mode.equals("login_code") || wechatPhone;
     boolean login = mode.equals("login") || codeLogin, reset = mode.equals("reset");
     boolean passwordLogin = login && !codeLogin;
     boolean usernameRegister =
@@ -944,7 +948,7 @@ public final class MainActivity extends Activity {
             && "username".equals(api.authConfig.optString("register_mode"));
     boolean usesPhone = !passwordLogin && !usernameRegister;
     // Password change is opened from settings while signed in; it returns there instead of login.
-    boolean fromSettings = reset && user != null && !api.token.isEmpty();
+    boolean fromSettings = (reset || bindPhone) && user != null && !api.token.isEmpty();
     authBack =
         mode.equals("login")
             ? null
@@ -996,7 +1000,9 @@ public final class MainActivity extends Activity {
         text(
             passwordLogin
                 ? "账号登录"
-                : codeLogin ? "验证码登录" : fromSettings ? "修改密码" : reset ? "找回密码" : "注册新账号",
+                : wechatPhone || bindPhone
+                    ? "绑定手机号"
+                    : codeLogin ? "验证码登录" : fromSettings ? "修改密码" : reset ? "找回密码" : "注册新账号",
             26,
             INK,
             true),
@@ -1008,7 +1014,11 @@ public final class MainActivity extends Activity {
         label(
             passwordLogin
                 ? "手机号或用户名均可登录"
-                : codeLogin
+                : wechatPhone
+                    ? "可选。填写已注册的手机号，会关联到原账号"
+                    : bindPhone
+                        ? "绑定后可用手机号登录、找回密码"
+                        : codeLogin
                     ? "未注册的手机号请先注册"
                     : reset
                         ? "验证手机号后设置新密码"
@@ -1044,7 +1054,7 @@ public final class MainActivity extends Activity {
     phone.setPadding(dp(12), 0, dp(12), 0);
     phone.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
     if (BuildConfig.DEBUG && codeLogin) phone.setText("13800138000");
-    if (fromSettings) phone.setText(user.optString("phone"));
+    if (fromSettings && reset) phone.setText(user.optString("phone"));
     LinearLayout phoneBox = fieldBox();
     TextView prefix = text("+86", 15, INK, true);
     prefix.setPadding(dp(18), 0, dp(12), 0);
@@ -1063,7 +1073,7 @@ public final class MainActivity extends Activity {
     code.setFilters(new InputFilter[] {new InputFilter.LengthFilter(6)});
     code.setBackground(null);
     code.setImeOptions(
-        reset || !login
+        (reset || !login) && !bindPhone
             ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
             : android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
     LinearLayout codeBox = fieldBox();
@@ -1076,7 +1086,7 @@ public final class MainActivity extends Activity {
     if (usesPhone) add(body, codeBox, -1, 54);
 
     final EditText password;
-    if (!codeLogin) {
+    if (!codeLogin && !bindPhone) {
       if (usesPhone) gap(body, 12);
       else gap(body, 12);
       password =
@@ -1094,7 +1104,7 @@ public final class MainActivity extends Activity {
 
     CheckBox agree = new CheckBox(this);
     LinearLayout agreement = null;
-    if (!reset) {
+    if (!reset && !wechatPhone && !bindPhone) {
       agreement = row();
       agree.setButtonTintList(android.content.res.ColorStateList.valueOf(RED));
       agree.setContentDescription("同意用户协议和隐私政策");
@@ -1123,7 +1133,10 @@ public final class MainActivity extends Activity {
 
     final String[] captchaId = {""};
     final String[] captchaAnswer = {""};
-    TextView submit = button(login ? "登录" : reset ? "保存新密码" : "注册并登录", () -> {});
+    TextView submit =
+        button(
+            wechatPhone ? "绑定并登录" : bindPhone ? "确认绑定" : login ? "登录" : reset ? "保存新密码" : "注册并登录",
+            () -> {});
     Runnable validate =
         () -> {
           boolean ready =
@@ -1166,7 +1179,7 @@ public final class MainActivity extends Activity {
                   "phone",
                   phone.getText().toString(),
                   "purpose",
-                  login ? "login" : reset ? "reset" : "register"),
+                  bindPhone ? "bind" : login ? "login" : reset ? "reset" : "register"),
               d -> {
                 JSONObject r = (JSONObject) d;
                 // Only the local test server returns the code; production delivers it by SMS.
@@ -1186,7 +1199,12 @@ public final class MainActivity extends Activity {
     final Runnable[] submitRequest = new Runnable[1];
     submitRequest[0] =
         () -> {
-          String path = login ? "/auth/login" : reset ? "/auth/reset-password" : "/auth/register";
+          String path =
+              wechatPhone
+                  ? "/auth/wechat/bind-phone"
+                  : bindPhone
+                      ? "/me/phone"
+                      : login ? "/auth/login" : reset ? "/auth/reset-password" : "/auth/register";
           JSONObject request =
               passwordLogin
                   ? Api.object(
@@ -1202,7 +1220,16 @@ public final class MainActivity extends Activity {
                           "code",
                           code.getText().toString(),
                           "password",
-                          codeLogin ? "" : password.getText().toString());
+                          password == null ? "" : password.getText().toString());
+          try {
+            if (wechatPhone) {
+              request.put("wechat_ticket", wechatTicket);
+              request.remove("password");
+            }
+            if (bindPhone) request.remove("password");
+          } catch (JSONException e) {
+            throw new RuntimeException(e);
+          }
           if (login && !captchaId[0].isEmpty()) {
             try {
               request.put("captcha_id", captchaId[0]);
@@ -1226,7 +1253,15 @@ public final class MainActivity extends Activity {
                   page = null;
                   tip("密码已更新，请重新登录");
                   auth("login");
-                } else acceptAuth(d);
+                } else if (bindPhone) {
+                  JSONObject updated = ((JSONObject) d).optJSONObject("user");
+                  if (updated != null) user = updated;
+                  tip("手机号已绑定");
+                  authBack.run();
+                } else {
+                  if (wechatPhone) wechatTicket = "";
+                  acceptAuth(d);
+                }
               },
               new Api.Failure() {
                 @Override
@@ -1296,7 +1331,7 @@ public final class MainActivity extends Activity {
     add(body, submit, -1, 52);
     gap(body, 6);
 
-    if (login) {
+    if (login && !wechatPhone) {
       LinearLayout methods = row();
       TextView toggle = text(passwordLogin ? "验证码登录" : "密码登录", 14, RED, true);
       toggle.setPadding(0, dp(10), dp(10), dp(10));
@@ -1320,8 +1355,178 @@ public final class MainActivity extends Activity {
     switchMode.setPadding(dp(4), dp(10), dp(4), dp(10));
     switchMode.setOnClickListener(v -> auth(login ? "register" : "login"));
     add(switchRow, switchMode, -2, -2);
-    if (!fromSettings) add(body, switchRow, -1, -2);
+    if (wechatPhone) {
+      TextView skip = text("暂不绑定，直接进入", 14, RED, true);
+      skip.setGravity(Gravity.CENTER);
+      skip.setPadding(dp(4), dp(10), dp(4), dp(10));
+      skip.setOnClickListener(v -> wechatSkipPhone(skip));
+      add(body, skip, -1, -2);
+    } else if (!fromSettings) add(body, switchRow, -1, -2);
+    if (login && !wechatPhone && wechatLoginEnabled()) wechatLoginButton(body, agree, agreementRow);
     validate.run();
+  }
+
+  boolean wechatLoginEnabled() {
+    return api.authConfig != null && api.authConfig.optBoolean("wechat_login");
+  }
+
+  void wechatLoginButton(LinearLayout body, CheckBox agree, LinearLayout agreementRow) {
+    gap(body, 18);
+    LinearLayout divider = row();
+    divider.setGravity(Gravity.CENTER_VERTICAL);
+    View left = new View(this), right = new View(this);
+    left.setBackgroundColor(0xffe6d3c3);
+    right.setBackgroundColor(0xffe6d3c3);
+    divider.addView(left, new LinearLayout.LayoutParams(0, 1, 1));
+    TextView other = label("其他登录方式", 12, MUTED);
+    other.setPadding(dp(10), 0, dp(10), 0);
+    add(divider, other, -2, -2);
+    divider.addView(right, new LinearLayout.LayoutParams(0, 1, 1));
+    add(body, divider, -1, -2);
+    gap(body, 14);
+    TextView wechat = text("微信登录", 15, WHITE, true);
+    wechat.setGravity(Gravity.CENTER);
+    wechat.setBackground(bg(0xff07c160, 26));
+    wechat.setContentDescription("使用微信登录");
+    wechat.setOnClickListener(
+        v -> {
+          press(v);
+          if (agreementRow != null && !agree.isChecked()) {
+            tip("请先阅读并勾选同意用户协议和隐私政策");
+            return;
+          }
+          startWechatLogin(wechat);
+        });
+    add(body, wechat, -1, 48);
+  }
+
+  void startWechatLogin(TextView button) {
+    if (!WechatAuth.installed(this)) {
+      tip("请先安装微信");
+      return;
+    }
+    button.setEnabled(false);
+    button.setAlpha(.65f);
+    Runnable restore =
+        () -> {
+          button.setEnabled(true);
+          button.setAlpha(1);
+        };
+    boolean opened =
+        WechatAuth.request(
+            this,
+            new WechatAuth.Callback() {
+              @Override
+              public void code(String code) {
+                api.post(
+                    "/auth/wechat",
+                    Api.object("code", code),
+                    d -> {
+                      restore.run();
+                      JSONObject r = (JSONObject) d;
+                      if (r.optBoolean("need_phone")) {
+                        wechatTicket = r.optString("wechat_ticket");
+                        auth("wechat_phone");
+                      } else acceptAuth(d);
+                    },
+                    message -> {
+                      restore.run();
+                      error(message);
+                    });
+              }
+
+              @Override
+              public void failed(String message) {
+                restore.run();
+                tip(message);
+              }
+            });
+    if (!opened) {
+      restore.run();
+      tip("无法打开微信，请稍后重试");
+    }
+  }
+
+  void wechatSkipPhone(TextView skip) {
+    skip.setEnabled(false);
+    api.post(
+        "/auth/wechat/skip-phone",
+        Api.object("wechat_ticket", wechatTicket),
+        d -> {
+          wechatTicket = "";
+          acceptAuth(d);
+        },
+        message -> {
+          skip.setEnabled(true);
+          error(message);
+        });
+  }
+
+  void toggleWechatBinding() {
+    if (user == null) return;
+    if (user.optBoolean("wechat_bound")) {
+      if (user.optString("phone").isEmpty()) {
+        tip("请先绑定手机号，再解绑微信");
+        return;
+      }
+      new AlertDialog.Builder(this)
+          .setTitle("解绑微信")
+          .setMessage("解绑后不能再用这个微信登录，可以随时重新绑定。")
+          .setNegativeButton("取消", null)
+          .setPositiveButton(
+              "解绑",
+              (dialog, which) ->
+                  api.request(
+                      "DELETE",
+                      "/me/wechat",
+                      null,
+                      d -> {
+                        setWechatBound(false);
+                        tip("已解绑微信");
+                      },
+                      this::error))
+          .show();
+      return;
+    }
+    if (!WechatAuth.installed(this)) {
+      tip("请先安装微信");
+      return;
+    }
+    boolean opened =
+        WechatAuth.request(
+            this,
+            new WechatAuth.Callback() {
+              @Override
+              public void code(String code) {
+                api.post(
+                    "/me/wechat",
+                    Api.object("code", code),
+                    d -> {
+                      setWechatBound(true);
+                      tip("微信已绑定");
+                    },
+                    MainActivity.this::error);
+              }
+
+              @Override
+              public void failed(String message) {
+                tip(message);
+              }
+            });
+    if (!opened) tip("无法打开微信，请稍后重试");
+  }
+
+  void setWechatBound(boolean bound) {
+    try {
+      user.put("wechat_bound", bound);
+    } catch (JSONException e) {
+      throw new RuntimeException(e);
+    }
+    if (current.equals("settings")) {
+      String back = settingsReturn;
+      settings();
+      settingsReturn = back;
+    }
   }
 
   static final Object SMS_COUNTDOWN = new Object();
@@ -3587,8 +3792,14 @@ public final class MainActivity extends Activity {
     settingsGroup(body, "账号与安全");
     LinearLayout account = col();
     account.setBackground(bg(WHITE, 18));
-    settingRow(account, "修改密码", "", () -> auth("reset"));
+    boolean hasPhone = user != null && !user.optString("phone").isEmpty();
+    if (hasPhone) settingRow(account, "修改密码", "", () -> auth("reset"));
+    else settingRow(account, "绑定手机号", "未绑定", () -> auth("bind_phone"));
     line(account);
+    if (wechatLoginEnabled() || (user != null && user.optBoolean("wechat_bound"))) {
+      settingRow(account, "微信", user != null && user.optBoolean("wechat_bound") ? "已绑定" : "未绑定", this::toggleWechatBinding);
+      line(account);
+    }
     settingRow(account, "注销账号", "需审核", this::confirmDeleteAccount);
     add(body, account, -1, -2);
     gap(body, 20);

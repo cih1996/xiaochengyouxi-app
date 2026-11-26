@@ -32,7 +32,9 @@
 - 数据库：`/var/lib/orange-rewards/orange.sqlite3`。
 - 安装包：`/var/www/orange-downloads/orange-rewards.apk`。
 - Nginx 配置：`/etc/nginx/sites-available/orange-rewards`。
-- TLS 证书：`/etc/nginx/ssl/<域名>/`。本次提供的两张证书均于北京时间 **2027-02-08 23:59:59** 到期；续期后替换对应证书及私钥并重载 Nginx。
+- TLS 证书：orange 与 orange-api 使用 Let's Encrypt 免费证书，由服务器上的 certbot 自动续签（`certbot.timer`，到期前 30 天续签）。证书名 `orange-le-<域名>`，位于 `/etc/letsencrypt/live/orange-le-<域名>/`；验证走 80 端口 `/.well-known/acme-challenge/`（目录 `/var/www/orange-acme`），其余 80 端口请求照旧跳转 https。续签参数 `reuse_key = True`（沿用同一把 ECDSA 密钥），完成后执行 `systemctl reload nginx`。旧的 TrustAsia 证书在 `/etc/nginx/ssl/<域名>/`，2027-02-08 到期，作为回退保留。
+- **证书 pin 与续签的关系**：App 的 DeviceTrust SDK 访问 orange-api 时校验服务器下发的 pin（`/api/device/config` 的 `spki_pins` = `ORANGE_DEVICE_TRUST_PINS` + `ORANGE_APP_API_SPKI_PINS`），App 每次启动重新拉取，包内没有写死。`ORANGE_APP_API_SPKI_PINS` 同时包含新旧叶子、TrustAsia 中间与根、Let's Encrypt YE1 / Root YE / ISRG Root X2 / X1。**不得**在续签时去掉 `--reuse-key` 或改用新密钥；确需换密钥时，先把新叶子的 pin 加进环境变量并重启服务，等用户重新打开 App 后再换证书。
+- 计算某张证书的 pin：`openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`。
 - Nginx 日志：`/var/log/nginx/orange*.log`。日志记录路径，省略回调参数。
 - 服务日志：`sudo journalctl -u orange-rewards -n 100 --no-pager`。
 

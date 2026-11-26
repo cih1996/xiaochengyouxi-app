@@ -8,12 +8,14 @@ android {
     namespace 'com.lingzidev.xiaochengyouxi'
     compileSdk 35
     defaultConfig {
-        applicationId 'com.lingzidev.xiaochengyouxi'; minSdk 24; targetSdk 35; versionCode 29; versionName '0.3.26'
+        applicationId 'com.lingzidev.xiaochengyouxi'; minSdk 24; targetSdk 35; versionCode 30; versionName '0.3.27'
         buildConfigField 'String', 'DEVICE_TRUST_APP_ID', '"24befb89afb1186d8dc492c722ba302d40b148e8f5ca5a5f"'
         buildConfigField 'String', 'CSJ_APP_ID', '"5931950"'
         buildConfigField 'String', 'CSJ_REWARD_SLOT', '"993606639"'
         buildConfigField 'String', 'CSJ_FEED_SLOT', '"993606636"'
         buildConfigField 'String', 'ACTIVITY_HOSTS', '"orange.lingzidev.com,orange-api.lingzidev.com"'
+        // WeChat Open Platform mobile app (login). The AppSecret stays on the server.
+        buildConfigField 'String', 'WECHAT_APP_ID', '"wx673b0662af0b97b4"'
         buildConfigField 'String', 'PRIVACY_URL', '"https://orange-api.lingzidev.com/privacy"'
     }
     buildFeatures { buildConfig true }
@@ -51,6 +53,7 @@ dependencies {
     implementation files('libs/kssdklite-ad-5.9.10.1.aar')
     implementation files('libs/Baidu_MobAds_SDK-release_v9.460.aar')
     implementation files('libs/GDTSDK.unionNormal.4.640.1510.aar')
+    implementation 'com.tencent.mm.opensdk:wechat-sdk-android:6.8.34'
     implementation 'androidx.appcompat:appcompat:1.6.1'
     implementation 'androidx.recyclerview:recyclerview:1.3.2'
 }

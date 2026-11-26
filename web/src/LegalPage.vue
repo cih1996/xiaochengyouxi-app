@@ -50,6 +50,14 @@ const sdks = [
     "linkText": "SDK 隐私政策"
   },
   {
+    "name": "微信开放平台 OpenSDK",
+    "company": "深圳市腾讯计算机系统有限公司",
+    "purpose": "微信登录、绑定微信",
+    "data": "仅在您点击“微信登录”或在设置中绑定微信时：微信授权码，服务端据此获取您在本应用的 openid/unionid；SDK 判断微信是否安装时读取应用安装信息",
+    "link": "https://support.weixin.qq.com/cgi-bin/mmsupportacctnodeweb-bin/pages/RYiYJkLOrQwu0nb8",
+    "linkText": "SDK 隐私政策"
+  },
+  {
     "name": "优量汇 Android SDK",
     "company": "深圳市腾讯计算机系统有限公司",
     "purpose": "激励视频、信息流广告的展示、效果统计与反作弊",

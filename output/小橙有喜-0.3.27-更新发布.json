@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "latest_version_code": 30,
+  "latest_version_name": "0.3.27",
+  "min_supported_version_code": 0,
+  "title": "小橙有喜有新版本啦",
+  "release_notes": "支持微信一键登录，也可在设置中绑定微信、绑定手机号；隐私政策更新",
+  "apk_url": "https://orange.lingzidev.com/download/xiaochengyouxi-0.3.27-30.apk",
+  "apk_sha256": "f60accfa49edf31ba6ff1096508f2685541c9c0c8289c674a2064e70e53e0a4d",
+  "apk_size_bytes": 27510032
+}

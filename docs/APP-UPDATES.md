@@ -176,3 +176,9 @@ APK `https://orange.lingzidev.com/download/xiaochengyouxi-0.3.22-25.apk`，27,11
 2026-11-19 19:22（北京时间）发布 0.3.26（versionCode 29），最低支持版本 0（可选更新）。DeviceTrust SDK 升级到 0.7.11 并接入行为画像统计（`TouchAudit.record` 覆盖全部 Activity 与弹窗，App 内页面切换调用 `BehaviorAudit.screen()`；进程回收前的统计会存盘补报），隐私政策同步更新到 1.8（网页与 App 内）。同批服务端修复：新人礼包 / 幸运转盘 / 红包雨大奖视频的会话超过 30 分钟未验证时释放并重开，避免优量汇等平台的回调因“奖励会话已过期”被拒、App 显示“奖励待确认”。
 
 元数据 `output/小橙有喜-0.3.26-更新发布.json`；不可变地址 `https://orange.lingzidev.com/download/xiaochengyouxi-0.3.26-29.apk`，27,460,812 字节，SHA256 `e0ddeb29e2f065b8524d49b9e89d60451e1fb07b797cb7490f703408b5cd3643`，包名与固定证书一致。公网验收通过（`tools/verify-app-updates-live.py`）。
+
+## 0.3.27 发布
+
+2026-11-26（北京时间）发布 0.3.27（versionCode 30），revision 30，最低支持版本 0（可选更新）。新增微信登录（微信开放平台 OpenSDK 6.8.34，AppID `wx673b0662af0b97b4`）：首次微信登录可选绑定手机号（已注册则关联原账号）或跳过直接建号；设置中可绑定手机号、绑定/解绑微信。隐私政策更新到 1.9（SDK 清单加入微信 OpenSDK）。同批服务端：`/api/auth/wechat`、`/api/auth/wechat/bind-phone`、`/api/auth/wechat/skip-phone`、`/api/me/wechat`、`/api/me/phone`，生产环境新增 `ORANGE_WECHAT_APP_ID` / `ORANGE_WECHAT_APP_SECRET`。详见 `docs/WECHAT-LOGIN.md`。
+
+元数据 `output/小橙有喜-0.3.27-更新发布.json`；不可变地址 `https://orange.lingzidev.com/download/xiaochengyouxi-0.3.27-30.apk`，27,510,032 字节，SHA256 `f60accfa49edf31ba6ff1096508f2685541c9c0c8289c674a2064e70e53e0a4d`，包名与固定证书一致（证书 MD5 `af6b7794a26285b2ba5c1cc654f05344` 与微信开放平台登记一致）。

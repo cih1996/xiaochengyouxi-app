@@ -853,7 +853,7 @@ async fn admin_events(State(state): State<AppState>, Query(q): Query<EventsQuery
         .query_map(params![network, format, event, user_id, session, (page - 1) * 50], |r| {
             let phone: Option<String> = r.get(12)?;
             // Username accounts keep a "u:<name>" placeholder in phone; never show it.
-            let phone = phone.filter(|p| !p.starts_with("u:"));
+            let phone = phone.filter(|p| !hidden_phone(p));
             let username: Option<String> = r.get(13)?;
             let nickname: Option<String> = r.get(11)?;
             let name = username.clone().filter(|v| !v.is_empty()).or(nickname.clone());

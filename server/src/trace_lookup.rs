@@ -32,7 +32,7 @@ fn user_summary(db: &Connection, uid: i64) -> Result<Value, ApiError> {
         )
         .optional()?
         .unwrap_or_else(|| json!({"status":"active"}));
-    let shown_phone = if phone.starts_with("u:") { String::new() } else { phone.clone() };
+    let shown_phone = if hidden_phone(&phone) { String::new() } else { phone.clone() };
     let username = phone.strip_prefix("u:").unwrap_or("");
     Ok(json!({"id":uid,"phone":shown_phone,"username":username,"nickname":nickname,"coins":coins,
         "created_at":iso(created),"restriction":restriction,"review_account":is_review_account(db, uid)?}))

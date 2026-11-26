@@ -40,6 +40,8 @@
                 <data android:scheme="xiaochengyouxi" android:host="invite" />
             </intent-filter>
         </activity>
+        <!-- WeChat SDK callback (login authorization). Must live at <package>.wxapi.WXEntryActivity. -->
+        <activity android:name=".wxapi.WXEntryActivity" android:exported="true" android:launchMode="singleTask" android:taskAffinity="com.lingzidev.xiaochengyouxi" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name=".WebActivity" android:exported="false" android:screenOrientation="portrait" android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>
